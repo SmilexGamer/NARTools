@@ -12,6 +12,7 @@ An extractor, packager and patcher for Nexon Archive files and a model decryptor
 ## Credits
 - Da_FileServer, for the original NARTools 2.1 (Source: https://cs.rin.ru/forum/viewtopic.php?p=666514#p666514)
 - omamfan @ discord, for fixing the compression algorithm
+- Marc Alexander Lehmann, for LibLZF (`NARToolLib/Lzf.cs` is a C# port of version 1.51, license in `licenses/liblzf/LICENSE`)
 
 ## License
 Licensed under the GPL-3.0 license, see `LICENSE` for more information.

@@ -47,7 +47,7 @@ namespace Nexon.CompressionTest
                 {
                     DateTime startTime = DateTime.Now;
 
-                    using (NexonArchiveFileCompressStream compressorStream = new NexonArchiveFileCompressStream(compressedStream, NexonArchiveFileCompressionLevel.Slowest, true))
+                    using (NexonArchiveFileCompressStream compressorStream = new NexonArchiveFileCompressStream(compressedStream, true))
                     {
                         while ((readLength = fileStream.Read(buffer, 0, 8192)) > 0)
                         {
@@ -64,7 +64,7 @@ namespace Nexon.CompressionTest
                         startTime = DateTime.Now;
 
                         compressedStream.Position = 0;
-                        using (NexonArchiveFileDecompressStream decompressorStream = new NexonArchiveFileDecompressStream(compressedStream, readLength, true))
+                        using (NexonArchiveFileDecompressStream decompressorStream = new NexonArchiveFileDecompressStream(compressedStream, fileStream.Length, true))
                         {
                             while ((readLength = decompressorStream.Read(buffer, 0, 8192)) > 0)
                             {

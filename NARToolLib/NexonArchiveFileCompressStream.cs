@@ -18,40 +18,28 @@ using System.IO;
 
 namespace Nexon
 {
+    /// <summary>
+    /// Compresses the written data with LZF. A NAR entry is one LZF block, so
+    /// the data is kept in memory and the output is written on dispose.
+    /// </summary>
     public sealed class NexonArchiveFileCompressStream : Stream
     {
         #region Fields
 
-        /// <summary>
-        /// The maximum number of bytes which can be stored in a single raw data
-        /// operation.
-        /// </summary>
-        private const int RawBufferMaxSize = 32;
-
         private bool leaveOpen;
         private Stream baseStream;
-
-        private byte[] rawBuffer = new byte[RawBufferMaxSize];
-        private int rawBufferLength;
-
-        private CircularBuffer dictionary;
-
-        private byte[] chainBuffer;
-        private int chainBufferLength;
-
-        private int dictionarySize;
-        private int chainBufferSize;
+        private MemoryStream inputBuffer = new MemoryStream();
 
         #endregion
 
         #region Constructors
 
-        public NexonArchiveFileCompressStream(Stream stream, NexonArchiveFileCompressionLevel compressionLevel)
-            : this(stream, compressionLevel, false)
+        public NexonArchiveFileCompressStream(Stream stream)
+            : this(stream, false)
         {
         }
 
-        public NexonArchiveFileCompressStream(Stream stream, NexonArchiveFileCompressionLevel compressionLevel, bool leaveOpen)
+        public NexonArchiveFileCompressStream(Stream stream, bool leaveOpen)
         {
             if (stream == null)
                 throw new ArgumentNullException("stream");
@@ -60,10 +48,6 @@ namespace Nexon
 
             this.baseStream = stream;
             this.leaveOpen = leaveOpen;
-            this.dictionarySize = GetDictionarySize(compressionLevel);
-            this.chainBufferSize = GetChainBufferSize(compressionLevel);
-            this.dictionary = new CircularBuffer(this.dictionarySize, GetHashTableSize(compressionLevel));
-            this.chainBuffer = new byte[this.chainBufferSize];
         }
 
         #endregion
@@ -110,7 +94,8 @@ namespace Nexon
             if (this.baseStream == null)
                 throw new ObjectDisposedException(null, "The stream has been disposed.");
 
-            this.baseStream.Flush();
+            // The output is only written on dispose, because a block can not be
+            // compressed before all of its data is known.
         }
 
         public override int Read(byte[] buffer, int offset, int count)
@@ -139,27 +124,7 @@ namespace Nexon
             if (this.baseStream == null)
                 throw new ObjectDisposedException(null, "The stream has been disposed.");
 
-            // Add the buffer data to the chain.
-            while (count > 0)
-            {
-                System.Diagnostics.Debug.Assert(this.chainBufferLength >= 0);
-                System.Diagnostics.Debug.Assert(this.chainBufferLength <= this.chainBufferSize);
-
-                // When the chain buffer is full, process a single operation.
-                int chainBufferRemaining = this.chainBufferSize - this.chainBufferLength;
-                if (chainBufferRemaining == 0)
-                {
-                    this.ProcessChainBuffer();
-                    continue;
-                }
-
-                // Try to fill the chain buffer.
-                int copyCount = Math.Min(count, chainBufferRemaining);
-                Buffer.BlockCopy(buffer, offset, this.chainBuffer, this.chainBufferLength, copyCount);
-                count -= copyCount;
-                offset += copyCount;
-                this.chainBufferLength += copyCount;
-            }
+            this.inputBuffer.Write(buffer, offset, count);
         }
 
         protected override void Dispose(bool disposing)
@@ -168,12 +133,9 @@ namespace Nexon
             {
                 if (disposing && this.baseStream != null)
                 {
-                    // Finish processing any remaining data.
-                    while (this.chainBufferLength > 0)
-                    {
-                        this.ProcessChainBuffer();
-                    }
-                    this.FlushRawBuffer();
+                    byte[] output;
+                    int length = Lzf.Compress(this.inputBuffer.GetBuffer(), (int)this.inputBuffer.Length, out output);
+                    this.baseStream.Write(output, 0, length);
                 }
             }
             finally
@@ -190,158 +152,6 @@ namespace Nexon
                     this.baseStream = null;
                     base.Dispose(disposing);
                 }
-            }
-        }
-
-        private void FlushRawBuffer()
-        {
-            System.Diagnostics.Debug.Assert(this.rawBufferLength >= 0);
-            if (this.rawBufferLength > 0)
-            {
-                System.Diagnostics.Debug.Assert(this.rawBufferLength <= RawBufferMaxSize);
-                // Note: a possible (small) optimization could be done by
-                // reserving index zero of the raw buffer for this byte and
-                // adding one to the length when it's created.
-                this.baseStream.WriteByte((byte)(this.rawBufferLength - 1));
-                this.baseStream.Write(this.rawBuffer, 0, this.rawBufferLength);
-                this.rawBufferLength = 0;
-            }
-        }
-
-        private void AddRawByte(byte value)
-        {
-            System.Diagnostics.Debug.Assert(this.rawBufferLength >= 0);
-            System.Diagnostics.Debug.Assert(this.rawBufferLength < RawBufferMaxSize);
-            this.rawBuffer[this.rawBufferLength++] = value;
-            if (this.rawBufferLength == RawBufferMaxSize)
-            {
-                this.FlushRawBuffer();
-                this.rawBufferLength = 0;
-            }
-        }
-
-        private void ProcessChainBuffer()
-        {
-            // Try to find the longest match in the dictionary.
-            int matchDistance;
-            int matchLength = this.dictionary.FindLongestMatch(this.chainBuffer, 0, this.chainBufferLength, out matchDistance);
-
-            // Only matches with 3 or more bytes in them can be used as valid
-            // dictionary references.
-            if (matchLength >= 3)
-            {
-                System.Diagnostics.Debug.Assert(matchDistance > 0);
-                System.Diagnostics.Debug.Assert(matchLength <= this.chainBufferSize);
-
-                // Flush any raw bytes currently buffered.
-                this.FlushRawBuffer();
-
-                // Update the dictionary and chain buffer before messing with
-                // the values.
-                this.dictionary.Append(this.chainBuffer, 0, matchLength);
-                this.chainBufferLength -= matchLength;
-                if (this.chainBufferLength > 0)
-                {
-                    Buffer.BlockCopy(this.chainBuffer, matchLength, this.chainBuffer, 0, this.chainBufferLength);
-                }
-
-                --matchDistance;
-
-                matchLength -= 2;
-
-                // Handle extended lengths.
-                byte extendedLength;
-                bool hasExtendedLength;
-                if (matchLength >= 7)
-                {
-                    extendedLength = (byte)(matchLength - 7);
-                    matchLength = 7;
-                    hasExtendedLength = true;
-                }
-                else
-                {
-                    extendedLength = 0;
-                    hasExtendedLength = false;
-                }
-
-                // Write the operation byte.
-                System.Diagnostics.Debug.Assert(matchDistance < this.dictionarySize);
-                System.Diagnostics.Debug.Assert(matchLength < 8);
-                this.baseStream.WriteByte((byte)((matchLength << 5) | (matchDistance >> 8)));
-
-                // Write the extended length byte.
-                if (hasExtendedLength)
-                    this.baseStream.WriteByte(extendedLength);
-
-                // Write the extended distance byte.
-                this.baseStream.WriteByte((byte)(matchDistance & 255));
-            }
-            else
-            {
-                // An acceptable dictionary match was not found, so add the
-                // first byte from the chain buffer to the raw byte data.
-                byte raw = this.chainBuffer[0];
-                this.AddRawByte(raw);
-                this.dictionary.Append(raw);
-                --this.chainBufferLength;
-                Buffer.BlockCopy(this.chainBuffer, 1, this.chainBuffer, 0, this.chainBufferLength);
-            }
-        }
-
-        private int GetDictionarySize(NexonArchiveFileCompressionLevel compressionLevel)
-        {
-            switch (compressionLevel)
-            {
-                case NexonArchiveFileCompressionLevel.Fastest:
-                    return 512;
-                case NexonArchiveFileCompressionLevel.Fast:
-                    return 1024;
-                case NexonArchiveFileCompressionLevel.Normal:
-                    return 2048;
-                case NexonArchiveFileCompressionLevel.Slow:
-                    return 4096;
-                case NexonArchiveFileCompressionLevel.Slowest:
-                    return 8192;
-                default:
-                    throw new NotSupportedException("Unsupported file compression level: " + (object)compressionLevel + ".");
-            }
-        }
-
-        private int GetHashTableSize(NexonArchiveFileCompressionLevel compressionLevel)
-        {
-            switch (compressionLevel)
-            {
-                case NexonArchiveFileCompressionLevel.Fastest:
-                    return 512;
-                case NexonArchiveFileCompressionLevel.Fast:
-                    return 1024;
-                case NexonArchiveFileCompressionLevel.Normal:
-                    return 2048;
-                case NexonArchiveFileCompressionLevel.Slow:
-                    return 4096;
-                case NexonArchiveFileCompressionLevel.Slowest:
-                    return 8192;
-                default:
-                    throw new NotSupportedException("Unsupported file compression level: " + (object)compressionLevel + ".");
-            }
-        }
-
-        private int GetChainBufferSize(NexonArchiveFileCompressionLevel compressionLevel)
-        {
-            switch (compressionLevel)
-            {
-                case NexonArchiveFileCompressionLevel.Fastest:
-                    return 16;
-                case NexonArchiveFileCompressionLevel.Fast:
-                    return 32;
-                case NexonArchiveFileCompressionLevel.Normal:
-                    return 64;
-                case NexonArchiveFileCompressionLevel.Slow:
-                    return 128;
-                case NexonArchiveFileCompressionLevel.Slowest:
-                    return 264;
-                default:
-                    throw new NotSupportedException("Unsupported file compression level: " + (object)compressionLevel + ".");
             }
         }
 

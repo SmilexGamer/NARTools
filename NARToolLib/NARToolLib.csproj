@@ -46,11 +46,10 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="BoundedStream.cs" />
-    <Compile Include="CircularBuffer.cs" />
     <Compile Include="Ice.cs" />
+    <Compile Include="Lzf.cs" />
     <Compile Include="ModelHelper.cs" />
     <Compile Include="NexonArchive.cs" />
-    <Compile Include="NexonArchiveFileCompressionLevel.cs" />
     <Compile Include="NexonArchiveFileCompressStream.cs" />
     <Compile Include="NexonArchiveFileEncoderStream.cs" />
     <Compile Include="NexonArchiveFileEntry.cs" />

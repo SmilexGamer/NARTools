@@ -18,29 +18,20 @@ using System.IO;
 
 namespace Nexon
 {
+    /// <summary>
+    /// Decompresses an LZF block. The block is decompressed into memory on the
+    /// first read.
+    /// </summary>
     public sealed class NexonArchiveFileDecompressStream : Stream
     {
         #region Fields
-
-        /// <summary>
-        /// The maximum number of bytes that a dictionary lookup can go.
-        /// </summary>
-        private const int DictionaryMaxSize = 8192;
-
-        /// <summary>
-        /// The maximum number of bytes that a hash table can hold.
-        /// </summary>
-        private const int HashTableMaxSize = 8192;
 
         private bool leaveOpen;
         private Stream baseStream;
         private long outputLength;
 
-        // This could also be called the "window"... but dictionary is probably
-        // more accurate.
-        CircularBuffer dictionary = new CircularBuffer(DictionaryMaxSize, HashTableMaxSize);
-        int lastReadDistance;
-        int lastReadLength;
+        private byte[] output;
+        private int outputPosition;
 
         #endregion
 
@@ -57,6 +48,9 @@ namespace Nexon
                 throw new ArgumentNullException("stream");
             if (!stream.CanRead)
                 throw new ArgumentException("Cannot read from stream.", "stream");
+
+            if (length < 0 || length > int.MaxValue)
+                throw new ArgumentOutOfRangeException("length");
 
             this.baseStream = stream;
             this.outputLength = length;
@@ -119,56 +113,13 @@ namespace Nexon
             if (this.baseStream == null)
                 throw new ObjectDisposedException(null, "The stream has been disposed.");
 
-            // Enumerate until there is no more buffer left.
-            int totalCountFixed = count;
-            while (count > 0)
-            {
-                if (this.lastReadLength == 0)
-                {
-                    // If the header is not available, then the end of the
-                    // stream has been reached.
-                    if (!this.ReadHeader())
-                        break;
+            if (this.output == null)
+                this.DecompressBlock();
 
-                    System.Diagnostics.Debug.Assert(this.lastReadDistance >= 0);
-                    System.Diagnostics.Debug.Assert(this.lastReadLength > 0);
-                    if (this.lastReadDistance > this.dictionary.Length)
-                        throw new InvalidDataException("Distance is greater than the dictionary's current length.");
-                }
-
-                int tempCount = Math.Min(count, this.lastReadLength);
-                if (this.lastReadDistance == 0)
-                {
-                    // Read raw bytes from current source to current destination. (1..32 bytes from source)
-
-                    int lengthRead = this.baseStream.Read(buffer, offset, tempCount);
-                    System.Diagnostics.Debug.Assert(lengthRead > 0 && lengthRead <= tempCount);
-                    if (lengthRead == 0)
-                        throw new InvalidDataException("Expected " + this.lastReadLength + " more bytes in compressed stream.");
-
-                    this.dictionary.Append(buffer, offset, lengthRead);
-                    this.lastReadLength -= lengthRead;
-                    //this.outputPosition += lengthRead;
-                    count -= lengthRead;
-                    offset += lengthRead;
-                }
-                else
-                {
-                    // Read bytes from previous destination (dictionary) to current destination. (0 bytes from source)
-
-                    this.dictionary.CopyAndUpdate(this.lastReadDistance, buffer, offset, tempCount);
-                    this.lastReadLength -= tempCount;
-                    //this.outputPosition += tempCount;
-                    count -= tempCount;
-                    offset += tempCount;
-                }
-
-                // Do it one command at a time...
-                break;
-            }
-
-            System.Diagnostics.Debug.Assert(count >= 0);
-            return totalCountFixed - count;
+            count = Math.Min(count, this.output.Length - this.outputPosition);
+            Buffer.BlockCopy(this.output, this.outputPosition, buffer, offset, count);
+            this.outputPosition += count;
+            return count;
         }
 
         public override long Seek(long offset, SeekOrigin origin)
@@ -202,47 +153,19 @@ namespace Nexon
             }
         }
 
-        private byte ReadByteChecked()
+        private void DecompressBlock()
         {
-            int temp = this.baseStream.ReadByte();
-            if (temp < 0)
-                throw new EndOfStreamException();
-            return Convert.ToByte(temp);
-        }
-
-        private bool ReadHeader()
-        {
-            // Read the operation and length byte. (1 byte from source)
-            int tempByte = this.baseStream.ReadByte();
-            if (tempByte < 0)
-                return false;
-
-            System.Diagnostics.Debug.Assert(tempByte <= byte.MaxValue);
-            int operation = tempByte >> 5;
-            int length = tempByte & 31;
-
-            if (operation == 0)
+            using (MemoryStream input = new MemoryStream())
             {
-                // Read raw bytes from current source to current destination. (0 bytes from source)
+                byte[] buffer = new byte[8192];
+                int length;
+                while ((length = this.baseStream.Read(buffer, 0, buffer.Length)) > 0)
+                    input.Write(buffer, 0, length);
 
-                this.lastReadDistance = 0;
-                this.lastReadLength = length + 1; // min=1 max=32
+                byte[] block = new byte[(int)this.outputLength];
+                Lzf.Decompress(input.GetBuffer(), (int)input.Length, block);
+                this.output = block;
             }
-            else
-            {
-                // Read bytes from previous destination to current destination. (1-2 bytes from source)
-
-                if (operation == 7)
-                    operation += this.ReadByteChecked();
-                operation += 2;
-
-                length = ((length << 8) | this.ReadByteChecked()) + 1;
-
-                this.lastReadDistance = length; // min=1 max=8192
-                this.lastReadLength = operation; // min=3 max=264
-            }
-
-            return true;
         }
 
         #endregion

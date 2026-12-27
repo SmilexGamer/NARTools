@@ -10,13 +10,12 @@ namespace Nexon.Patcher
     class Program
     {
         private static NexonArchiveFileEntryType storeType = NexonArchiveFileEntryType.Encoded;
-        private static NexonArchiveFileCompressionLevel compressionLevel = NexonArchiveFileCompressionLevel.Normal;
 
         static void Main(string[] args)
         {
             if (args.Length < 2)
             {
-                Console.WriteLine("Usage: Patcher.exe <Base NAR> <Patch Folder | NAP File> [Store Type: 0 - Raw, 1 - Encoded, 2 - Encoded and Compressed. Default: Encoded] [Compression Level: 0 - Fastest, 1 - Fast, 2 - Normal, 3 - Slow, 4 - Slowest. Default: Normal]");
+                Console.WriteLine("Usage: Patcher.exe <Base NAR> <Patch Folder | NAP File> [Store Type: 0 - Raw, 1 - Encoded, 2 - Encoded and Compressed. Default: Encoded]");
                 return;
             }
 
@@ -30,8 +29,6 @@ namespace Nexon.Patcher
 
             if (args.Length >= 3)
                 storeType = (NexonArchiveFileEntryType)int.Parse(args[2]);
-            if (args.Length >= 4)
-                compressionLevel = (NexonArchiveFileCompressionLevel)int.Parse(args[3]);
 
             DateTime startTime = DateTime.Now;
 
@@ -196,17 +193,13 @@ namespace Nexon.Patcher
                 Console.WriteLine($"Processing file '{file}'.");
                 Console.WriteLine($"Path: {path}");
                 Console.WriteLine($"Type: {storeType}");
-                if (storeType == NexonArchiveFileEntryType.EncodedAndCompressed)
-                {
-                    Console.WriteLine($"Compression Level: {compressionLevel}");
-                }
 
                 long tempOffsetBefore = archive.TempFile.Length;
 
                 NexonArchiveExtensionFileEntry entry;
                 using (FileStream fs = File.OpenRead(file))
                 {
-                    entry = archive.Add(fs, path, storeType, File.GetLastWriteTime(file), compressionLevel);
+                    entry = archive.Add(fs, path, storeType, File.GetLastWriteTime(file));
                 }
 
                 uint newCRC = entry.Checksum;
